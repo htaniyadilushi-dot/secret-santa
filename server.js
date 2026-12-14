@@ -192,7 +192,7 @@ const pages = require('./pages');
 const sendPage = (name) => (req, res) => {
   const f = pages[name];
   res.set('Content-Type', f.type);
-  res.set('Cache-Control', name.endsWith('.html') ? 'no-cache' : 'public, max-age=300');
+  res.set('Cache-Control', name.endsWith('.html') || !req.query.v ? 'no-cache' : 'public, max-age=31536000, immutable');
   res.send(f.body);
 };
 app.get(['/', '/index.html'], sendPage('/index.html'));
