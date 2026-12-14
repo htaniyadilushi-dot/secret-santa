@@ -58,13 +58,13 @@ function fileStore() {
   let queue = Promise.resolve();
   const load = () => {
     try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-    catch (e) { if (e.code === 'ENOENT') return L.emptyState(); throw e; }
+    catch (e) { if (e.code !== 'ENOENT') throw e; const fresh = L.emptyState(); save(fresh); return fresh; }
   };
-  const save = (s) => {
+  function save(s) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(file + '.tmp', JSON.stringify(s));
     fs.renameSync(file + '.tmp', file);
-  };
+  }
   return {
     kind: 'file (' + file + ')',
     async read() { await queue; return load(); },

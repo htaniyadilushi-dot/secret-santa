@@ -2,11 +2,12 @@
   "name": "secret-santa",
   "version": "1.0.0",
   "private": true,
-  "description": "Secret Santa gift exchange with PINs, a blind admin dashboard and deadlock-free draws",
+  "description": "Secret Santa gift exchange with a blind admin dashboard and deadlock-free draws",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/logic.test.js"
+    "test": "node test/logic.test.js",
+    "build:pages": "node build-pages.js"
   },
   "engines": { "node": "22.x" },
   "dependencies": {

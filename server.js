@@ -186,10 +186,18 @@ app.post('/api/admin/logout', wrap(async (req, res) => {
 }));
 
 // ---------- Pages ----------
-// On Vercel the public/ folder is served directly; express.static covers running it elsewhere.
-app.get('/admin', (req, res) => res.redirect(302, '/admin.html'));
+// The page files are bundled into pages.js so they work on every host, Vercel included.
+const pages = require('./pages');
+const sendPage = (name) => (req, res) => {
+  const f = pages[name];
+  res.set('Content-Type', f.type);
+  res.set('Cache-Control', name.endsWith('.html') ? 'no-cache' : 'public, max-age=300');
+  res.send(f.body);
+};
+app.get(['/', '/index.html'], sendPage('/index.html'));
+app.get(['/admin', '/admin.html'], sendPage('/admin.html'));
+for (const name of Object.keys(pages)) if (!name.endsWith('.html')) app.get(name, sendPage(name));
 app.get('/healthz', (req, res) => res.send('ok'));
-app.use(express.static(path.join(__dirname, 'public')));
 
 module.exports = app;
 
