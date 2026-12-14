@@ -41,7 +41,8 @@ const wrap = (h) => (req, res) => Promise.resolve(h(req, res)).catch((e) => {
     already_picked: [409, 'You have already picked a card.'],
     no_valid_giftee: [409, 'No card is available right now. Please try again in a moment.'],
     bad_name: [400, 'Please enter a name (up to 40 characters).'],
-    duplicate_name: [409, 'Someone with that name is already in the exchange.']
+    duplicate_name: [409, 'Someone with that name is already in the exchange.'],
+    no_database: [500, 'The app is not connected to its database yet. The organiser needs to add DATABASE_URL in the hosting settings and redeploy.']
   }[e.message];
   if (known) return fail(res, known[0], known[1]);
   console.error(e);

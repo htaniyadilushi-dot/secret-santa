@@ -8,10 +8,14 @@ const fs = require('fs');
 const path = require('path');
 const L = require('./logic');
 
+// The connection string, under its usual name or a few common alternatives
+// (including the misspelling DATABASE_UR, so a typo in the hosting settings still works).
+const DB_URL = process.env.DATABASE_URL || process.env.DATABASE_UR || process.env.POSTGRES_URL || process.env.NEON_DATABASE_URL || '';
+
 function pgStore() {
   const { Pool } = require('pg');
   const ssl = process.env.PGSSL === 'disable' ? false : { rejectUnauthorized: false };
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl, max: 3, idleTimeoutMillis: 10000 });
+  const pool = new Pool({ connectionString: DB_URL, ssl, max: 3, idleTimeoutMillis: 10000 });
   let ready = null;
   const init = () => (ready ||= pool.query(
     'CREATE TABLE IF NOT EXISTS secret_santa_state (id INT PRIMARY KEY, data JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())'
@@ -76,4 +80,10 @@ function fileStore() {
   };
 }
 
-module.exports = process.env.DATABASE_URL ? pgStore() : fileStore();
+// Hosts like Vercel can't save files, so without a database say so clearly instead of failing obscurely.
+function missingDbStore() {
+  const err = () => Promise.reject(new Error('no_database'));
+  return { kind: 'none', read: err, transact: err };
+}
+
+module.exports = DB_URL ? pgStore() : (process.env.VERCEL ? missingDbStore() : fileStore());
