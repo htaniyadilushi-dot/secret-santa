@@ -57,15 +57,45 @@ app.get('/api/participants', wrap(async (req, res) => {
   res.json({ participants: list });
 }));
 
+// ----- Device lock -----
+// A giftee is only ever shown to the device (browser session) that made the pick: the
+// participant's "owner" session. Choosing someone else's name on another device shows
+// "already picked" but never the giftee.
+// Picks made before this lock existed get their owner from the oldest session for that
+// name, i.e. the first device that opened it. The organiser can hand ownership to a new
+// device with "Allow new device" (the next device to open that name becomes the owner).
+function oldestSession(s, pid) {
+  let best = null, bestExp = Infinity;
+  for (const [tok, v] of Object.entries(s.sessions || {})) {
+    if (v.pid === pid && v.exp > Date.now() && v.exp < bestExp) { best = tok; bestExp = v.exp; }
+  }
+  return best;
+}
+function ownerOf(s, p) {
+  if (!p.giftee || p.claimNext) return null;
+  if (p.ownerToken && (s.sessions || {})[p.ownerToken]) return p.ownerToken;
+  return oldestSession(s, p.id);
+}
+// Write the derived owners down so they stay fixed from now on.
+function fixOwners(s) {
+  for (const p of L.active(s)) {
+    if (!p.giftee) { delete p.ownerToken; continue; }
+    const o = ownerOf(s, p);
+    if (o) p.ownerToken = o;
+  }
+}
+
 app.post('/api/login', wrap(async (req, res) => {
   const { id } = req.body || {};
   const { result } = await store.transact((s) => {
     const p = s.participants[String(id)];
     if (!p || !p.active) return null;
     prune(s);
+    fixOwners(s); // before adding the new session, so it can't become an owner by accident
     s.sessions ||= {};
     const tok = token();
     s.sessions[tok] = { pid: p.id, exp: Date.now() + SESSION_MS };
+    if (p.claimNext) { p.ownerToken = tok; p.claimNext = false; }
     return tok;
   });
   if (!result) return fail(res, 404, 'Please choose your name from the list.');
@@ -73,16 +103,19 @@ app.post('/api/login', wrap(async (req, res) => {
 }));
 
 function whoIs(s, req) {
-  const sess = (s.sessions || {})[bearer(req)];
+  const tok = bearer(req);
+  const sess = (s.sessions || {})[tok];
   const p = sess && sess.exp > Date.now() && s.participants[sess.pid];
-  return p && p.active ? p : null;
+  return p && p.active ? { p, tok } : null;
 }
 
-function view(s, p) {
+function view(s, p, tok) {
+  const mine = !!p.giftee && ownerOf(s, p) === tok;
   return {
+    id: p.id,
     name: p.name,
-    status: L.status(p),
-    giftee: p.giftee ? s.participants[p.giftee].name : null,
+    status: p.giftee && !mine ? 'picked_elsewhere' : L.status(p),
+    giftee: mine ? s.participants[p.giftee].name : null,
     notice: p.giftee ? null : p.notice,
     cardsLeft: L.pool(s).filter((id) => id !== p.id).length
   };
@@ -90,27 +123,27 @@ function view(s, p) {
 
 app.get('/api/me', wrap(async (req, res) => {
   const s = await store.read();
-  const p = whoIs(s, req);
-  if (!p) return fail(res, 401, 'Please choose your name again.');
-  res.json(view(s, p));
+  const w = whoIs(s, req);
+  if (!w) return fail(res, 401, 'Please choose your name again.');
+  res.json(view(s, w.p, w.tok));
 }));
 
 app.post('/api/draw', wrap(async (req, res) => {
   const { state, result } = await store.transact((s) => {
-    const p = whoIs(s, req);
-    if (!p) return null;
-    L.draw(s, p.id);
-    return p.id;
+    const w = whoIs(s, req);
+    if (!w) return null;
+    L.draw(s, w.p.id);
+    w.p.ownerToken = w.tok; // this device made the pick, so only it can see the result
+    w.p.claimNext = false;
+    return w;
   });
   if (!result) return fail(res, 401, 'Please choose your name again.');
-  res.json(view(state, state.participants[result]));
+  res.json(view(state, state.participants[result.p.id], result.tok));
 }));
 
-app.post('/api/logout', wrap(async (req, res) => {
-  const t = bearer(req);
-  if (t) await store.transact((s) => { if (s.sessions) delete s.sessions[t]; });
-  res.json({ ok: true });
-}));
+// "Switch name" only forgets the name on this screen; the device keeps its session so the
+// person can come back to their own giftee.
+app.post('/api/logout', (req, res) => res.json({ ok: true }));
 
 // ---------- Admin (never sees pairings) ----------
 
@@ -141,7 +174,7 @@ const isAdminIn = (s, req) => { const exp = (s.adminSessions || {})[bearer(req)]
 
 function overview(s) {
   const people = L.active(s).sort((a, b) => a.name.localeCompare(b.name));
-  const rows = people.map((p) => ({ id: p.id, name: p.name, status: L.status(p) }));
+  const rows = people.map((p) => ({ id: p.id, name: p.name, status: L.status(p), waitingDevice: !!p.claimNext }));
   const count = (st) => rows.filter((r) => r.status === st).length;
   return {
     summary: { total: rows.length, picked: count('picked'), notPicked: count('not_picked'), needsRepick: count('needs_repick') },
@@ -169,13 +202,19 @@ app.get('/api/admin/overview', wrap(async (req, res) => {
 
 app.post('/api/admin/participants', adminChange((s, req) => L.add(s, (req.body || {}).name)));
 app.delete('/api/admin/participants/:id', adminChange((s, req) => L.remove(s, req.params.id)));
+app.post('/api/admin/participants/:id/new-device', adminChange((s, req) => {
+  const p = s.participants[req.params.id];
+  if (!p || !p.active) throw new Error('not_active');
+  delete p.ownerToken;
+  p.claimNext = true;
+}));
 app.post('/api/admin/alerts/:id/dismiss', adminChange((s, req) => { const p = s.participants[req.params.id]; if (p) p.alert = false; }));
 
 // Testing helpers: wipe draws, or go back to the original name list.
 app.post('/api/admin/reset', adminChange((s, req) => {
   const mode = (req.body || {}).mode;
   if (mode === 'all') s.participants = L.emptyState().participants;
-  else if (mode === 'draws') for (const p of Object.values(s.participants)) Object.assign(p, { giftee: null, repick: false, notice: null, alert: false });
+  else if (mode === 'draws') for (const p of Object.values(s.participants)) Object.assign(p, { giftee: null, repick: false, notice: null, alert: false, ownerToken: undefined, claimNext: false });
   else return;
   s.sessions = {}; // everyone goes back to the "choose your name" screen
 }));

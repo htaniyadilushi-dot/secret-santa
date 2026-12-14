@@ -68,6 +68,7 @@ function fixDeadlock(s) {
   if (!candidates.length) return null;
   const a = randomItem(candidates);
   a.giftee = null;
+  delete a.ownerToken;
   a.repick = true;
   a.notice = 'reshuffle';
   a.alert = true;
@@ -87,6 +88,7 @@ function draw(s, pid) {
     const valid = G.filter((g) => g !== pid && !isStuck(D, G.filter((x) => x !== g)));
     if (valid.length) {
       p.giftee = randomItem(valid);
+      delete p.ownerToken;
       p.repick = false;
       p.notice = null;
       p.alert = false;
@@ -110,6 +112,7 @@ function remove(s, xid) {
   for (const z of active(s)) {
     if (z.giftee === xid) {
       z.giftee = null;
+      delete z.ownerToken;
       z.repick = true;
       z.notice = 'giftee_left';
       z.alert = true;
