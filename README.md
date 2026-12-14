@@ -11,34 +11,30 @@ A small web app for the office gift exchange. Everyone opens the same link in th
 - **Add participant** for late joiners.
 - In the rare case that a late joiner or a step-out would leave the last person with only their own name, the app resets one random person's draw so everyone can still finish. That person shows up as "Needs re-pick" with their own copy-ready message.
 
-## Put it online (about 15 minutes, no coding)
+## Put it online (about 15 minutes, free, no credit card)
 
-You need three free accounts: **GitHub** (to hold the files), **Neon** (the database) and **Render** (to run the app).
+You need three free accounts: **GitHub** (holds the files), **Neon** (the database) and **Vercel** (runs the website). Nothing is installed on your computer, and the people taking part only need the link.
 
-### 1. Create the database (Neon)
-1. Sign up at https://neon.com and create a project (any name, choose the region closest to you, e.g. Singapore).
-2. On the project dashboard, click **Connect** and copy the connection string. It starts with `postgresql://`.
+### 1. Database (Neon)
+1. Sign in at https://neon.com and open your project.
+2. Click **Connect**, turn on **Connection pooling** if there's a switch for it, and copy the connection string. It starts with `postgresql://`. Keep it private.
 
-### 2. Upload the code (GitHub)
-1. Sign in at https://github.com and click **New repository**. Name it `secret-santa` and make it **Private**.
-2. Click **uploading an existing file**, then drag in everything from this folder (`server.js`, `logic.js`, `store.js`, `package.json`, the `public` folder and the rest). Click **Commit changes**.
+### 2. Files (GitHub)
+1. At https://github.com click **+ → New repository**, name it `secret-santa`, choose **Private**, then **Create repository**.
+2. Click **uploading an existing file**. Open the unzipped `secret-santa` folder, select everything **inside** it (including the `public` and `test` folders) and drag it in. Click **Commit changes**.
+3. Check that `package.json` and `server.js` sit at the top level of the repository, not inside another folder.
 
-### 3. Run the app (Render)
-1. Sign up at https://render.com with your GitHub account.
-2. Click **New → Web Service** and pick your `secret-santa` repository.
-3. Settings:
-   - Runtime: **Node**
-   - Build command: `npm install`
-   - Start command: `npm start`
-   - Instance type: **Free**
-4. Under **Environment Variables** add:
-   - `DATABASE_URL` = the Neon connection string from step 1
+### 3. Website (Vercel)
+1. Go to https://vercel.com and sign up with **Continue with GitHub**. Choose the free **Hobby** plan.
+2. Click **Add New → Project**, find `secret-santa` and click **Import**. (If it isn't listed, click the option to adjust GitHub permissions and allow Vercel to see that repository.)
+3. Leave the build settings as they are. Open **Environment Variables** and add:
+   - `DATABASE_URL` = the Neon connection string
    - `ADMIN_PASSWORD` = a password only you know (at least 6 characters)
-5. Click **Create Web Service**. After a couple of minutes Render shows your link, e.g. `https://secret-santa-xxxx.onrender.com`.
+4. Click **Deploy**. After a minute or two Vercel shows your link, e.g. `https://secret-santa-xxxx.vercel.app`.
 
-Share that link with everyone. Your dashboard is the same link with `/admin` at the end.
+Share that link. Your dashboard is the same link with `/admin` at the end.
 
-**Heads-up:** on Render's free plan the app goes to sleep after 15 minutes with no visitors. The next person to open it waits about a minute while it wakes up. Nothing is lost, because everything is stored in Neon. To avoid the wait, open the link yourself shortly before you announce it.
+If you add or change an environment variable later, go to **Deployments**, open the menu on the latest one and choose **Redeploy** so the change takes effect.
 
 ## Good to know
 
@@ -56,6 +52,6 @@ npm install
 ADMIN_PASSWORD=choose-one npm start
 ```
 
-Open http://localhost:3000. Without `DATABASE_URL` it saves to `data/state.json` instead.
+Open http://localhost:3000. Without `DATABASE_URL` it saves to `data/state.json` instead. The same code also runs on any Node host (Render, Railway, a VPS) with `npm start`.
 
 `npm test` runs a stress test of the draw logic (thousands of simulated exchanges with random step-outs and late joiners).

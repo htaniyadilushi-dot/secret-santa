@@ -5,32 +5,10 @@ const path = require('path');
 const L = require('./logic');
 const store = require('./store');
 
-const PORT = process.env.PORT || 3000;
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
-if (!ADMIN_PASSWORD || ADMIN_PASSWORD.length < 6) {
-  console.error('Set the ADMIN_PASSWORD environment variable (at least 6 characters) before starting.');
-  process.exit(1);
-}
-
 const SESSION_MS = 45 * 24 * 3600e3;
 const ADMIN_SESSION_MS = 12 * 3600e3;
 const LOCK_MS = 10 * 60e3;
-
-let state;
-let queue = Promise.resolve();
-
-// Every change runs one at a time on a copy, and only replaces the live state once saved.
-function mutate(fn) {
-  const run = queue.then(async () => {
-    const next = structuredClone(state);
-    const result = fn(next);
-    await store.save(next);
-    state = next;
-    return result;
-  });
-  queue = run.catch(() => {});
-  return run;
-}
+const adminPassword = () => process.env.ADMIN_PASSWORD || '';
 
 const token = () => crypto.randomBytes(24).toString('hex');
 const safeEq = (a, b) => {
@@ -39,9 +17,15 @@ const safeEq = (a, b) => {
   return crypto.timingSafeEqual(x, y);
 };
 const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+const prune = (s) => {
+  const now = Date.now();
+  for (const [k, v] of Object.entries(s.sessions || {})) if (v.exp < now) delete s.sessions[k];
+  for (const [k, v] of Object.entries(s.adminSessions || {})) if (v < now) delete s.adminSessions[k];
+};
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '10kb' }));
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
@@ -66,58 +50,64 @@ const wrap = (h) => (req, res) => Promise.resolve(h(req, res)).catch((e) => {
 
 // ---------- Participants ----------
 
-app.get('/api/participants', (req, res) => {
-  const list = L.active(state).map((p) => ({ id: p.id, name: p.name }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+app.get('/api/participants', wrap(async (req, res) => {
+  const s = await store.read();
+  const list = L.active(s).map((p) => ({ id: p.id, name: p.name })).sort((a, b) => a.name.localeCompare(b.name));
   res.json({ participants: list });
-});
+}));
 
 app.post('/api/login', wrap(async (req, res) => {
   const { id } = req.body || {};
-  const p = state.participants[id];
-  if (!p || !p.active) return fail(res, 404, 'Please choose your name from the list.');
-  const t = await mutate((s) => {
-    for (const [k, v] of Object.entries(s.sessions)) if (v.exp < Date.now()) delete s.sessions[k];
+  const { result } = await store.transact((s) => {
+    const p = s.participants[String(id)];
+    if (!p || !p.active) return null;
+    prune(s);
+    s.sessions ||= {};
     const tok = token();
-    s.sessions[tok] = { pid: id, exp: Date.now() + SESSION_MS };
+    s.sessions[tok] = { pid: p.id, exp: Date.now() + SESSION_MS };
     return tok;
   });
-  res.json({ token: t });
+  if (!result) return fail(res, 404, 'Please choose your name from the list.');
+  res.json({ token: result });
 }));
 
-function me(req, res) {
-  const sess = state.sessions[bearer(req)];
-  const p = sess && sess.exp > Date.now() && state.participants[sess.pid];
-  if (!p || !p.active) { fail(res, 401, 'Please sign in again.'); return null; }
-  return p;
+function whoIs(s, req) {
+  const sess = (s.sessions || {})[bearer(req)];
+  const p = sess && sess.exp > Date.now() && s.participants[sess.pid];
+  return p && p.active ? p : null;
 }
 
-function view(p) {
-  const pool = L.pool(state).filter((id) => id !== p.id);
+function view(s, p) {
   return {
     name: p.name,
     status: L.status(p),
-    giftee: p.giftee ? state.participants[p.giftee].name : null,
+    giftee: p.giftee ? s.participants[p.giftee].name : null,
     notice: p.giftee ? null : p.notice,
-    cardsLeft: pool.length
+    cardsLeft: L.pool(s).filter((id) => id !== p.id).length
   };
 }
 
-app.get('/api/me', (req, res) => {
-  const p = me(req, res);
-  if (p) res.json(view(p));
-});
+app.get('/api/me', wrap(async (req, res) => {
+  const s = await store.read();
+  const p = whoIs(s, req);
+  if (!p) return fail(res, 401, 'Please choose your name again.');
+  res.json(view(s, p));
+}));
 
 app.post('/api/draw', wrap(async (req, res) => {
-  const p = me(req, res);
-  if (!p) return;
-  await mutate((s) => L.draw(s, p.id));
-  res.json(view(state.participants[p.id]));
+  const { state, result } = await store.transact((s) => {
+    const p = whoIs(s, req);
+    if (!p) return null;
+    L.draw(s, p.id);
+    return p.id;
+  });
+  if (!result) return fail(res, 401, 'Please choose your name again.');
+  res.json(view(state, state.participants[result]));
 }));
 
 app.post('/api/logout', wrap(async (req, res) => {
   const t = bearer(req);
-  if (state.sessions[t]) await mutate((s) => { delete s.sessions[t]; });
+  if (t) await store.transact((s) => { if (s.sessions) delete s.sessions[t]; });
   res.json({ ok: true });
 }));
 
@@ -125,33 +115,31 @@ app.post('/api/logout', wrap(async (req, res) => {
 
 const adminTries = new Map();
 app.post('/api/admin/login', wrap(async (req, res) => {
+  if (adminPassword().length < 6) return fail(res, 500, 'The ADMIN_PASSWORD setting is missing or shorter than 6 characters. Add it in your hosting settings and redeploy.');
   const ip = req.ip;
   const a = adminTries.get(ip) || { n: 0, until: 0 };
   if (a.until > Date.now()) return fail(res, 429, 'Too many attempts. Please wait a few minutes.');
-  if (!safeEq((req.body || {}).password || '', ADMIN_PASSWORD)) {
+  if (!safeEq((req.body || {}).password || '', adminPassword())) {
     a.n += 1;
     if (a.n >= 8) { a.until = Date.now() + LOCK_MS; a.n = 0; }
     adminTries.set(ip, a);
     return fail(res, 401, 'Incorrect admin password.');
   }
   adminTries.delete(ip);
-  const t = await mutate((s) => {
-    for (const [k, v] of Object.entries(s.adminSessions)) if (v < Date.now()) delete s.adminSessions[k];
+  const { result } = await store.transact((s) => {
+    prune(s);
+    s.adminSessions ||= {};
     const tok = token();
     s.adminSessions[tok] = Date.now() + ADMIN_SESSION_MS;
     return tok;
   });
-  res.json({ token: t });
+  res.json({ token: result });
 }));
 
-const isAdmin = (req, res, next) => {
-  const exp = state.adminSessions[bearer(req)];
-  if (!exp || exp < Date.now()) return fail(res, 401, 'Please sign in as admin.');
-  next();
-};
+const isAdminIn = (s, req) => { const exp = (s.adminSessions || {})[bearer(req)]; return !!exp && exp > Date.now(); };
 
-function overview() {
-  const people = L.active(state).sort((a, b) => a.name.localeCompare(b.name));
+function overview(s) {
+  const people = L.active(s).sort((a, b) => a.name.localeCompare(b.name));
   const rows = people.map((p) => ({ id: p.id, name: p.name, status: L.status(p) }));
   const count = (st) => rows.filter((r) => r.status === st).length;
   return {
@@ -161,59 +149,52 @@ function overview() {
   };
 }
 
-app.get('/api/admin/overview', isAdmin, (req, res) => res.json(overview()));
+// Runs an admin change inside the lock, then answers with the fresh overview.
+const adminChange = (fn) => wrap(async (req, res) => {
+  const { state, result } = await store.transact((s) => {
+    if (!isAdminIn(s, req)) return 'unauthorised';
+    fn(s, req);
+    return 'ok';
+  });
+  if (result === 'unauthorised') return fail(res, 401, 'Please sign in as admin.');
+  res.json(overview(state));
+});
 
-app.post('/api/admin/participants', isAdmin, wrap(async (req, res) => {
-  await mutate((s) => L.add(s, (req.body || {}).name));
-  res.json(overview());
+app.get('/api/admin/overview', wrap(async (req, res) => {
+  const s = await store.read();
+  if (!isAdminIn(s, req)) return fail(res, 401, 'Please sign in as admin.');
+  res.json(overview(s));
 }));
 
-app.delete('/api/admin/participants/:id', isAdmin, wrap(async (req, res) => {
-  await mutate((s) => L.remove(s, req.params.id));
-  res.json(overview());
-}));
-
-app.post('/api/admin/alerts/:id/dismiss', isAdmin, wrap(async (req, res) => {
-  await mutate((s) => { const p = s.participants[req.params.id]; if (p) p.alert = false; });
-  res.json(overview());
-}));
+app.post('/api/admin/participants', adminChange((s, req) => L.add(s, (req.body || {}).name)));
+app.delete('/api/admin/participants/:id', adminChange((s, req) => L.remove(s, req.params.id)));
+app.post('/api/admin/alerts/:id/dismiss', adminChange((s, req) => { const p = s.participants[req.params.id]; if (p) p.alert = false; }));
 
 // Testing helpers: wipe draws, or go back to the original name list.
-app.post('/api/admin/reset', isAdmin, wrap(async (req, res) => {
+app.post('/api/admin/reset', adminChange((s, req) => {
   const mode = (req.body || {}).mode;
-  if (mode !== 'draws' && mode !== 'all') return fail(res, 400, 'Unknown reset type.');
-  await mutate((s) => {
-    if (mode === 'all') {
-      const fresh = L.emptyState();
-      s.participants = fresh.participants;
-    } else {
-      for (const p of Object.values(s.participants)) Object.assign(p, { giftee: null, repick: false, notice: null, alert: false });
-    }
-    s.sessions = {}; // everyone goes back to the "choose your name" screen
-  });
-  res.json(overview());
+  if (mode === 'all') s.participants = L.emptyState().participants;
+  else if (mode === 'draws') for (const p of Object.values(s.participants)) Object.assign(p, { giftee: null, repick: false, notice: null, alert: false });
+  else return;
+  s.sessions = {}; // everyone goes back to the "choose your name" screen
 }));
 
-app.post('/api/admin/logout', isAdmin, wrap(async (req, res) => {
+app.post('/api/admin/logout', wrap(async (req, res) => {
   const t = bearer(req);
-  await mutate((s) => { delete s.adminSessions[t]; });
+  if (t) await store.transact((s) => { if (s.adminSessions) delete s.adminSessions[t]; });
   res.json({ ok: true });
 }));
 
 // ---------- Pages ----------
-const pub = path.join(__dirname, 'public');
-app.get('/admin', (req, res) => res.sendFile(path.join(pub, 'admin.html')));
-app.use(express.static(pub, { index: 'index.html', extensions: ['html'] }));
+// On Vercel the public/ folder is served directly; express.static covers running it elsewhere.
+app.get('/admin', (req, res) => res.redirect(302, '/admin.html'));
 app.get('/healthz', (req, res) => res.send('ok'));
+app.use(express.static(path.join(__dirname, 'public')));
 
-(async () => {
-  state = await store.load();
-  if (!state) {
-    state = L.emptyState();
-    await store.save(state);
-    console.log(`Seeded ${L.SEED_NAMES.length} participants.`);
-  }
-  state.sessions ||= {}; state.adminSessions ||= {};
-  app.set('trust proxy', 1);
-  app.listen(PORT, () => console.log(`Secret Santa running on port ${PORT} using ${store.kind}`));
-})().catch((e) => { console.error('Failed to start:', e); process.exit(1); });
+module.exports = app;
+
+if (require.main === module) {
+  if (adminPassword().length < 6) console.warn('Warning: set ADMIN_PASSWORD (6+ characters) to use the admin dashboard.');
+  const port = process.env.PORT || 3000;
+  app.listen(port, () => console.log(`Secret Santa running on port ${port} using ${store.kind}`));
+}
