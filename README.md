@@ -1,12 +1,12 @@
 # Secret Santa
 
-A small web app for the office gift exchange. Everyone opens the same link in their phone or laptop browser (nothing to install, no account), picks their name and flips a card to see who they're buying for. The organiser gets a blind dashboard at `/admin`.
+A small web app for the office gift exchange. Everyone opens the same link in their phone or laptop browser (nothing to install, no account), picks their name and flips a card to see who they're buying for. The organiser gets a dashboard at `/admin`.
 
 ## What it does
 
 - **Participants**: choose their name, then tap a face-down card to see their giftee. Choosing their name again later shows the same giftee. Nobody can draw twice.
 - **Fair draw**: the server makes the assignment. Nobody draws themselves, nobody is drawn twice, and the "last person only has their own name left" problem can't happen: every pick is checked to make sure the people still to pick can finish.
-- **Blind admin** (`/admin`): shows counts and each person's status (Picked / Not picked / Needs re-pick). It never shows who drew whom or which names have been drawn.
+- **Admin** (`/admin`): shows counts and each person's status (Picked / Not picked / Needs re-pick). Who is buying for whom stays hidden until the organiser clicks **Show who's buying for whom**.
 - **Step out**: removing someone puts their giftee back in the pool. If someone had drawn them, that person goes to "Needs re-pick" and the dashboard shows a "Copy message" button with a note to send on WhatsApp/Teams. When that person opens the link again they see a banner and a fresh deck.
 - **Add participant** for late joiners.
 - In the rare case that a late joiner or a step-out would leave the last person with only their own name, the app resets one random person's draw so everyone can still finish. That person shows up as "Needs re-pick" with their own copy-ready message.
