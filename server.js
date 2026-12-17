@@ -194,15 +194,6 @@ const adminChange = (fn) => wrap(async (req, res) => {
   res.json(overview(state));
 });
 
-// Who is buying for whom. Only fetched when the organiser clicks "Show", never stored in the browser.
-app.get('/api/admin/pairings', wrap(async (req, res) => {
-  const s = await store.read();
-  if (!isAdminIn(s, req)) return fail(res, 401, 'Please sign in as admin.');
-  const pairs = L.active(s).filter((p) => p.giftee)
-    .map((p) => ({ id: p.id, giftee: s.participants[p.giftee].name }));
-  res.json({ pairs });
-}));
-
 app.get('/api/admin/overview', wrap(async (req, res) => {
   const s = await store.read();
   if (!isAdminIn(s, req)) return fail(res, 401, 'Please sign in as admin.');
